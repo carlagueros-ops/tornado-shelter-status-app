@@ -1,0 +1,9 @@
+# Only the page itself is served; everything listed here stays out.
+.*
+.git
+node_modules
+worker
+package.json
+package-lock.json
+wrangler.jsonc
+README.md

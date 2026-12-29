@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0b0d10">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="icon" href="icons/icon-192.png">
 <title>Tornado shelter check</title>
 <style>
 *{box-sizing:border-box}
@@ -24,6 +27,9 @@ p{margin:0;max-width:34em}
 footer{display:grid;gap:10px;justify-items:center;padding-top:20px;font-size:15px;color:#d5dae0}
 body[data-s=shelter] footer{color:#fff}
 button{font:inherit;font-weight:700;min-height:48px;padding:0 28px;border-radius:10px;border:2px solid currentColor;background:none;color:#fff;cursor:pointer}
+#notify:not([hidden]){display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+#nstat{flex-basis:100%}
+[hidden]{display:none!important}
 button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 button:disabled{opacity:.6}
 .spin{transform-origin:100px 100px;animation:sway 2s ease-in-out infinite alternate}
@@ -43,9 +49,24 @@ button:disabled{opacity:.6}
 <footer>
  <div id="where"></div>
  <button id="again" type="button">Check again</button>
- <div>Checks every minute, only while this page is open. Keep your phone’s emergency alerts on. Data: National Weather Service.</div>
+ <div id="notify" hidden>
+  <button id="non" type="button" disabled>Turn on notifications</button>
+  <button id="ntest" type="button" hidden>Send a test</button>
+  <button id="noff" type="button" hidden>Turn off</button>
+  <p id="nstat" role="status"></p>
+ </div>
+ <div>This screen updates every minute while it is open. Keep your phone’s emergency alerts on. Data: National Weather Service.</div>
 </footer>
 <script>
+function noStart() {
+  document.body.dataset.s = 'error';
+  document.getElementById('head').textContent = 'Can’t check';
+  document.getElementById('what').textContent = 'The app did not load fully. Do not assume you are safe. Reload the page, or check local news or a weather radio.';
+}
+</script>
+<script type="module" onerror="noStart()">
+import { SHELTER, endOf, isLive } from './alerts.js';
+import * as notify from './notify.js';
 {
 const $ = id => document.getElementById(id);
 const API = 'https://api.weather.gov';
@@ -79,7 +100,6 @@ const clock = t => new Date(t).toLocaleTimeString([], {
   hour: 'numeric', minute: '2-digit',
   ...(new Date(t).toDateString() !== new Date().toDateString() && { weekday: 'short' }) // name the day unless it is today
 });
-const endOf = a => Date.parse(a.ends || a.expires);
 const line = a => a.event + (endOf(a) ? ' until ' + clock(endOf(a)) : '');
 
 // Turns the list of official alerts into the one screen to show.
@@ -87,7 +107,7 @@ function decide(alerts) {
   const names = [...new Set([...alerts].sort((a, b) => /^Tornado W/.test(b.event) - /^Tornado W/.test(a.event)).map(line))].join('\n');
   const has = n => alerts.find(a => a.event === n);
   if (has('Tornado Warning')) return ['shelter', 'Shelter in place', names, TORNADO];
-  const other = has('Extreme Wind Warning') || has('Shelter In Place Warning');
+  const other = alerts.find(a => SHELTER.includes(a.event));
   if (other) return ['shelter', 'Shelter in place', names, other.instruction || 'Get inside now and follow local officials.'];
   if (alerts.some(a => /Warning$/.test(a.event)))
     return ['warn', 'Weather warning', names, has('Tornado Watch') ? 'Tornadoes are also possible. Know where you will shelter.' : 'No tornado warning at your location right now.'];
@@ -131,13 +151,13 @@ async function check() {
     if (a.status !== 'fulfilled' || !a.value.ok) throw down();
     const body = await a.value.json().catch(() => null);
     if (!Array.isArray(body?.features)) throw down();
-    const alerts = body.features.map(f => f.properties)
-      .filter(x => x.status === 'Actual' && x.messageType !== 'Cancel' && !(endOf(x) < Date.now()));
+    const alerts = body.features.map(f => f.properties).filter(isLive);
     if (!alerts.length && !place?.ok) throw down();
     const near = place?.ok ? (await place.json().catch(() => null))?.properties?.relativeLocation?.properties : null;
     last = { alerts, at: Date.now() };
     shownError = false;
     show(...decide(alerts));
+    notify.located({ lat: pos.lat, lon: pos.lon, place: near ? near.city + ', ' + near.state : '' });
     const rough = pos.acc > 3000 ? ` Your location is only accurate to about ${Math.round(pos.acc / 1609) || 1} miles, so this could be wrong.` : '';
     $('where').textContent = `${near ? 'Near ' + near.city + ', ' + near.state + '. ' : ''}Checked at ${clock(Date.now())}.${rough}`;
   } catch (e) {
@@ -172,6 +192,7 @@ if (Object.hasOwn(DEMO, demo ?? '')) {
   document.addEventListener('visibilitychange', wake);
   addEventListener('online', wake);
   setInterval(wake, EVERY);
+  notify.start();
   check();
 }
 }
