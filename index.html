@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b0d10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Tornado shelter check</title>
+<style>
+*{box-sizing:border-box}
+body{--bg:#0b0d10;--accent:#9aa4b0;margin:0;min-height:100vh;min-height:100dvh;background:var(--bg);color:#fff;color-scheme:dark;
+ font:18px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;display:flex;flex-direction:column;align-items:center;text-align:center;padding:20px 5vw}
+body[data-s=clear]{--accent:#5fd08a}
+body[data-s=warn],body[data-s=watch]{--bg:#1c1400;--accent:#ffc21a}
+body[data-s=shelter]{--bg:#a80010;--accent:#fff}
+main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;width:100%}
+svg{width:min(48vw,28vh);height:auto;color:var(--accent)}
+h1{margin:0;font-weight:900;font-size:min(14.5vw,15vh,150px);line-height:.95;color:var(--accent);text-transform:uppercase}
+h1 span{display:block}
+p{margin:0;max-width:34em}
+#what{font-size:22px;font-weight:700;white-space:pre-line}
+#do{font-size:20px;white-space:pre-line}
+#held:not(:empty),#test:not(:empty){background:#fff;color:#000;font-weight:800;padding:8px 14px;border-radius:8px}
+footer{display:grid;gap:10px;justify-items:center;padding-top:20px;font-size:15px;color:#d5dae0}
+body[data-s=shelter] footer{color:#fff}
+button{font:inherit;font-weight:700;min-height:48px;padding:0 28px;border-radius:10px;border:2px solid currentColor;background:none;color:#fff;cursor:pointer}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+button:disabled{opacity:.6}
+.spin{transform-origin:100px 100px;animation:sway 2s ease-in-out infinite alternate}
+@keyframes sway{from{transform:translateX(-5px)}to{transform:translateX(5px)}}
+@media(prefers-reduced-motion:reduce){.spin{animation:none}}
+</style>
+</head>
+<body data-s="wait">
+<p id="test"></p>
+<main>
+ <div id="pic" aria-hidden="true"></div>
+ <h1 id="head" role="alert"><span>Checking</span></h1>
+ <p id="what">Finding your location…</p>
+ <p id="do"></p>
+ <p id="held"></p>
+</main>
+<footer>
+ <div id="where"></div>
+ <button id="again" type="button">Check again</button>
+ <div>Checks every minute, only while this page is open. Keep your phone’s emergency alerts on. Data: National Weather Service.</div>
+</footer>
+<script>
+{
+const $ = id => document.getElementById(id);
+const API = 'https://api.weather.gov';
+const EVERY = 60e3, STALE = 3 * 60e3, KEEP_POS = 10 * 60e3;
+
+const cloud = '<path d="M55 110a30 30 0 0 1 2-60 42 42 0 0 1 80-8 34 34 0 0 1 10 68z" fill="currentColor"/>';
+const svg = s => `<svg viewBox="0 0 200 200">${s}</svg>`;
+const PIC = {
+  clear: svg('<circle cx="100" cy="100" r="42" fill="currentColor"/><g stroke="currentColor" stroke-width="12" stroke-linecap="round">' +
+    [0,45,90,135,180,225,270,315].map(a => `<path d="M100 34V16" transform="rotate(${a} 100 100)"/>`).join('') + '</g>'),
+  warn: svg(cloud + '<path d="M106 96 70 146h24l-10 42 44-58h-25l15-34z" fill="#fff"/>'),
+  shelter: svg('<g class="spin" stroke="currentColor" stroke-width="15" stroke-linecap="round"><path d="M22 28H178M38 56H164M58 84H150M76 112H136M88 140H122M92 168H106"/></g>'),
+  wait: svg(cloud),
+  error: svg('<path d="M100 20 188 176H12z" fill="none" stroke="currentColor" stroke-width="13" stroke-linejoin="round"/><path d="M100 78v44M100 148v1" stroke="currentColor" stroke-width="15" stroke-linecap="round"/>')
+};
+PIC.watch = PIC.warn;
+
+const TORNADO = 'Go now to a basement, or a small inside room on the lowest floor. Stay away from windows. Cover your head and neck.\n\nIn a mobile home or car? Get to a sturdy building nearby if you can.';
+
+let pos = null, last = null, busy = false, shownError = false;
+
+function show(state, head, what = '', todo = '', held = '') {
+  document.body.dataset.s = state;
+  if ($('pic').dataset.p !== state) { $('pic').innerHTML = PIC[state]; $('pic').dataset.p = state; }
+  if ($('head').textContent !== head.replaceAll(' ', '')) // only announce real changes to screen readers
+    $('head').replaceChildren(...head.split(' ').map(w => Object.assign(document.createElement('span'), { textContent: w })));
+  $('what').textContent = what; $('do').textContent = todo; $('held').textContent = held;
+}
+
+const clock = t => new Date(t).toLocaleTimeString([], {
+  hour: 'numeric', minute: '2-digit',
+  ...(new Date(t).toDateString() !== new Date().toDateString() && { weekday: 'short' }) // name the day unless it is today
+});
+const endOf = a => Date.parse(a.ends || a.expires);
+const line = a => a.event + (endOf(a) ? ' until ' + clock(endOf(a)) : '');
+
+// Turns the list of official alerts into the one screen to show.
+function decide(alerts) {
+  const names = [...new Set([...alerts].sort((a, b) => /^Tornado W/.test(b.event) - /^Tornado W/.test(a.event)).map(line))].join('\n');
+  const has = n => alerts.find(a => a.event === n);
+  if (has('Tornado Warning')) return ['shelter', 'Shelter in place', names, TORNADO];
+  const other = has('Extreme Wind Warning') || has('Shelter In Place Warning');
+  if (other) return ['shelter', 'Shelter in place', names, other.instruction || 'Get inside now and follow local officials.'];
+  if (alerts.some(a => /Warning$/.test(a.event)))
+    return ['warn', 'Weather warning', names, has('Tornado Watch') ? 'Tornadoes are also possible. Know where you will shelter.' : 'No tornado warning at your location right now.'];
+  if (has('Tornado Watch')) return ['watch', 'Tornado watch', names, 'Tornadoes are possible. Know where you will shelter and keep checking.'];
+  return ['clear', 'No weather warning', names, ''];
+}
+
+function locate() {
+  return new Promise((ok, no) => {
+    if (!isSecureContext || !navigator.geolocation) return no({ code: 1 });
+    navigator.geolocation.getCurrentPosition(ok, no, { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+  });
+}
+const get = path => fetch(API + path, { cache: 'no-store', headers: { Accept: 'application/geo+json' }, signal: AbortSignal.timeout(12000) });
+
+const fail = (head, what, todo = '') => Object.assign(new Error(head), { screen: ['error', head, what, todo] });
+
+async function findMe() {
+  try {
+    const p = await locate();
+    return { lat: +p.coords.latitude.toFixed(4), lon: +p.coords.longitude.toFixed(4), acc: p.coords.accuracy, at: Date.now() };
+  } catch (e) {
+    if (pos && Date.now() - pos.at < KEEP_POS && e.code !== 1) return pos; // brief GPS loss, e.g. in a basement
+    throw e.code === 1
+      ? fail('Location is off', 'I can’t check for warnings without your location.', 'Allow location for this page in your browser settings, then tap Check again.')
+      : fail('Can’t check', 'Your location could not be found.', 'Do not assume you are safe. Check local news or a weather radio.');
+  }
+}
+
+async function check() {
+  if (busy) return;
+  busy = true; $('again').disabled = true;
+  try {
+    pos = await findMe();
+    const at = pos.lat + ',' + pos.lon;
+    const [a, p] = await Promise.allSettled([get('/alerts/active?point=' + at), get('/points/' + at)]);
+    const place = p.status === 'fulfilled' ? p.value : null;
+    // An uncovered place can come back with an empty alert list, which must never read as "all clear".
+    if (place?.status === 404) { last = null; throw fail('Not covered', 'This app only works in the United States and its territories.', 'Use your local weather service.'); }
+    const down = () => fail('Can’t check', 'The National Weather Service can’t be reached.', 'Do not assume you are safe. Check local news or a weather radio.');
+    if (a.status !== 'fulfilled' || !a.value.ok) throw down();
+    const body = await a.value.json().catch(() => null);
+    if (!Array.isArray(body?.features)) throw down();
+    const alerts = body.features.map(f => f.properties)
+      .filter(x => x.status === 'Actual' && x.messageType !== 'Cancel' && !(endOf(x) < Date.now()));
+    if (!alerts.length && !place?.ok) throw down();
+    const near = place?.ok ? (await place.json().catch(() => null))?.properties?.relativeLocation?.properties : null;
+    last = { alerts, at: Date.now() };
+    shownError = false;
+    show(...decide(alerts));
+    const rough = pos.acc > 3000 ? ` Your location is only accurate to about ${Math.round(pos.acc / 1609) || 1} miles, so this could be wrong.` : '';
+    $('where').textContent = `${near ? 'Near ' + near.city + ', ' + near.state + '. ' : ''}Checked at ${clock(Date.now())}.${rough}`;
+  } catch (e) {
+    const screen = e.screen || ['error', 'Can’t check', 'Something went wrong.', 'Do not assume you are safe. Check local news or a weather radio.'];
+    // Losing signal must not take down a shelter order that is still in effect.
+    const live = last ? last.alerts.filter(x => endOf(x) > Date.now()) : [];
+    const kept = decide(live);
+    if (kept[0] === 'shelter') show(...kept, `Can’t update. Last checked at ${clock(last.at)}.`);
+    else { show(...screen); $('where').textContent = last ? `Last checked at ${clock(last.at)}.` : ''; }
+    shownError = true;
+  } finally { busy = false; $('again').disabled = false; }
+}
+
+// After the phone has been asleep, an old "no warning" must not stay on screen.
+function wake() {
+  if (document.hidden) return;
+  if (last && Date.now() - last.at > STALE && !shownError && document.body.dataset.s !== 'shelter') show('wait', 'Checking', 'Getting the latest warnings…');
+  check();
+}
+
+const demo = new URLSearchParams(location.search).get('test');
+const soon = new Date(Date.now() + 30 * 60e3).toISOString();
+const DEMO = { clear: [], watch: ['Tornado Watch'], warning: ['Severe Thunderstorm Warning'], shelter: ['Tornado Warning'] };
+$('pic').innerHTML = PIC.wait;
+if (Object.hasOwn(DEMO, demo ?? '')) {
+  $('test').textContent = 'TEST SCREEN. NOT A REAL ALERT.';
+  show(...decide(DEMO[demo].map(event => ({ event, ends: soon }))));
+  $('again').textContent = 'Exit test';
+  $('again').onclick = () => { location.href = location.pathname; };
+} else {
+  $('again').onclick = check;
+  document.addEventListener('visibilitychange', wake);
+  addEventListener('online', wake);
+  setInterval(wake, EVERY);
+  check();
+}
+}
+</script>
+</body>
+</html>
